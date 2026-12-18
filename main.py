@@ -57,10 +57,16 @@ OUTPUT = Path("/output/entry.txt")
 
 # Gate contract from the kit: UTF-8 text of 1 to 200 characters, not
 # only white space. The brief asks for one short line, so a line
-# break is rejected here too. Checking on every run means a careless
-# future edit to ENTRY fails loudly instead of at the gate.
+# break is rejected here too. The guard is deliberately stricter
+# than the gate: a real one-line auto-reply carries no links, no
+# control characters, no tab padding, and no doubled spaces, so
+# any of those in a future edit is treated as a typo and fails
+# loudly here instead of slipping through as a malformed entry.
+# Checking on every run means a careless future edit to ENTRY
+# fails loudly instead of at the gate.
 MIN_CHARS = 1
 MAX_CHARS = 200
+_LINK_MARKERS = ("http://", "https://", "www.")
 
 
 def validate(text):
@@ -72,8 +78,22 @@ def validate(text):
         )
     if not text.strip():
         raise ValueError("entry is only white space")
+    if text != text.strip():
+        raise ValueError("entry must not have leading/trailing space")
     if "\n" in text or "\r" in text:
         raise ValueError("entry must be a single line")
+    if "  " in text:
+        raise ValueError("entry must not contain double spaces")
+    for char in text:
+        code = ord(char)
+        if code < 32 or code == 127:
+            raise ValueError(
+                "entry contains control character U+%04X" % code
+            )
+    lowered = text.lower()
+    for marker in _LINK_MARKERS:
+        if marker in lowered:
+            raise ValueError("entry must not contain links")
     text.encode("utf-8")
     return text
 
@@ -95,8 +115,30 @@ def write_atomically(path, text):
     os.replace(tmp, path)
 
 
+def verify_written(path, text):
+    """Read the output back and confirm it byte-for-byte.
+
+    The gate reads the file, not this program's memory, so after
+    the atomic rename the bytes on disk are compared with the
+    UTF-8 encoding of the validated text. A mismatch (truncated
+    write, wrong encoding, stray newline) raises instead of
+    leaving a file that would fail or misrepresent the entry.
+    """
+    expected = text.encode("utf-8")
+    actual = path.read_bytes()
+    if actual != expected:
+        raise ValueError(
+            "output mismatch: wrote %d bytes, read back %d bytes"
+            % (len(expected), len(actual))
+        )
+    if actual.decode("utf-8") != text:
+        raise ValueError("output does not round-trip as UTF-8 text")
+
+
 def main():
-    write_atomically(OUTPUT, validate(ENTRY))
+    text = validate(ENTRY)
+    write_atomically(OUTPUT, text)
+    verify_written(OUTPUT, text)
 
 
 if __name__ == "__main__":
